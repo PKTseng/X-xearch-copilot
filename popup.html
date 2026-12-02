@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>X Search Copilot</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body class="positioning">
+  <header class="header">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"><span></span></span>
+      <h1>X Search Copilot</h1>
+    </div>
+    <button id="close-panel" class="close-button" type="button" aria-label="關閉搜尋視窗" title="關閉搜尋視窗">×</button>
+  </header>
+
+  <main>
+    <form id="search-form" novalidate>
+      <fieldset id="search-fields" class="fields" disabled>
+        <div class="field intent">
+          <div class="intent-heading">
+            <label for="search-intent">你想在 X 上找什麼？</label>
+            <select id="search-preset" aria-label="快速主題">
+              <option value="">選擇快速主題…</option>
+              <option value='"UI design" OR "UI inspiration" OR "interface design" OR "介面設計"'>UI Design｜介面設計</option>
+              <option value='"web UI design" OR "web design" OR "website design" OR "landing page design" OR "網頁設計"'>Web UI Design｜網頁設計</option>
+              <option value='(threejs OR "three.js" OR #threejs) (animation OR motion OR shader OR GSAP OR 動畫)'>Three.js 動畫</option>
+              <option value='("big tech" OR FAANG OR Google OR Meta OR Amazon OR Apple OR Microsoft OR Netflix) ("software engineer interview" OR "SWE interview" OR "coding interview" OR "system design interview" OR "軟體工程師面試")'>Big Tech 軟體工程師面試</option>
+              <option value='"Claude Code" OR "Claude Sonnet" OR "Claude Opus" OR (Claude AI) OR ChatGPT OR GPT OR OpenAI OR Anthropic'>AI｜Claude、GPT</option>
+            </select>
+          </div>
+          <textarea id="search-intent" name="intent" rows="2" maxlength="500" placeholder="例如 Google 軟體工程師面試經驗" aria-describedby="search-status"></textarea>
+        </div>
+
+        <div class="grid">
+          <label class="field"><span>最低按讚數</span>
+            <select name="likes">
+              <option value="">不限</option>
+              <option value="10">10</option><option value="50">50</option>
+              <option value="100">100</option><option value="500">500</option>
+              <option value="1000">1,000</option><option value="custom">自訂數值</option>
+            </select>
+          </label>
+          <label class="field"><span class="language-label">貼文語言 <small>排除簡體中文</small></span>
+            <select name="language">
+              <option value="">不限</option><option value="en" selected>英文</option>
+              <option value="zh">繁體中文</option><option value="ja">日文</option><option value="ko">韓文</option>
+            </select>
+          </label>
+          <label id="custom-likes" class="field wide" hidden><span>自訂最低按讚數</span>
+            <input name="likesCustom" inputmode="numeric" maxlength="16" placeholder="例如 250">
+          </label>
+          <label class="field"><span>內容類型</span>
+            <select name="content">
+              <option value="">全部</option><option value="images">圖片</option>
+              <option value="videos">影片</option><option value="media">媒體</option><option value="links">連結</option>
+            </select>
+          </label>
+          <label class="field"><span>排序方式</span>
+            <select name="sort"><option value="top">熱門</option><option value="latest">最新</option></select>
+          </label>
+        </div>
+
+        <details id="advanced">
+          <summary>其他篩選條件 <span id="advanced-count" aria-hidden="true"></span></summary>
+          <div class="grid details-fields">
+            <label class="field"><span>開始日期</span><input type="date" name="since"></label>
+            <label class="field"><span>結束日期</span><input type="date" name="until" title="包含當天"></label>
+            <label class="field"><span>最低轉發數</span><input name="reposts" inputmode="numeric" maxlength="16" placeholder="不限"></label>
+            <label class="field"><span>發布者帳號</span><input name="author" maxlength="16" placeholder="@帳號" spellcheck="false"></label>
+            <label class="field wide"><span>排除關鍵字</span><input name="exclude" maxlength="240" placeholder="多個詞請用逗號分隔"></label>
+          </div>
+        </details>
+        <p id="filter-status" class="status" role="status" hidden></p>
+        <p id="search-status" class="status" role="status">正在讀取上次的搜尋…</p>
+
+        <div class="search-actions">
+          <button id="preview-query" class="button secondary" type="button" aria-controls="results" aria-expanded="false" disabled>查看搜尋語法</button>
+          <button id="search-button" class="button primary" type="submit" aria-keyshortcuts="Enter Control+Enter" disabled>
+            <span>在 X 搜尋</span><kbd aria-hidden="true">Enter</kbd>
+          </button>
+        </div>
+      </fieldset>
+    </form>
+
+    <section id="results" class="results" aria-labelledby="query-label" hidden>
+      <label class="field" for="main-query">
+        <span id="query-label">搜尋語法</span>
+      </label>
+      <textarea id="main-query" class="query" rows="2" readonly spellcheck="false"></textarea>
+      <p id="copy-status" class="status" role="status" hidden></p>
+      <div class="result-actions">
+        <button id="copy" class="button secondary" type="button">複製</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

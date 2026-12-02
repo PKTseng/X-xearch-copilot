@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "X Search Copilot",
+  "description": "把關鍵字和篩選條件組成 X 搜尋語法。",
+  "version": "1.0.0",
+  "incognito": "split",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage"],
+  "host_permissions": ["https://openrouter.ai/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://x.com/*"],
+      "js": ["x-shortcut.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_title": "X Search Copilot"
+  }
+}
