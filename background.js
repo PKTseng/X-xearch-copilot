@@ -12,8 +12,8 @@ async function toggleSearchPanel(tab) {
     }
 
     const source = await chrome.windows.get(tab.windowId);
-    const width = 590;
-    const height = 580;
+    const width = 760;
+    const height = 400;
     await chrome.windows.create({
       url,
       type: 'popup',
@@ -29,12 +29,18 @@ async function toggleSearchPanel(tab) {
   }
 }
 
-chrome.action.onClicked.addListener((tab) => {
-  void toggleSearchPanel(tab).catch(console.error);
-});
-
-chrome.runtime.onMessage.addListener((message, sender) => {
-  if (message?.type === 'toggle-search-panel' && sender.frameId === 0 && sender.url?.startsWith('https://x.com/')) {
-    void toggleSearchPanel(sender.tab).catch(console.error);
+async function openFromToolbar(tab) {
+  if (tab?.id == null) return;
+  const popupPrefix = chrome.runtime.getURL('popup.html?tab=');
+  const contexts = await chrome.runtime.getContexts({ tabIds: [tab.id] });
+  if (contexts.some(({ documentUrl }) => documentUrl?.startsWith(popupPrefix))) {
+    await chrome.tabs.remove(tab.id);
+    return;
   }
+  const handled = await chrome.tabs.sendMessage(tab.id, { type: 'toggle-glass-panel' }, { frameId: 0 }).catch(() => false);
+  if (!handled) await toggleSearchPanel(tab);
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  void openFromToolbar(tab).catch(console.error);
 });

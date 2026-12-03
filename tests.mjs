@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { buildFilters, composeSearch, DEFAULT_DRAFT } from './search.js';
+import { buildFilters, composeGoogleSearch, composeSearch, DEFAULT_DRAFT } from './search.js';
 import { generateSuggestions, parseSuggestions, testConnection } from './openrouter.js';
 
 const settings = { apiKey: 'mock-key', model: 'mock/model' };
@@ -63,6 +63,9 @@ test('不限、預設值、各媒體類別與無效篩選', () => {
   assert.equal(composeSearch('(A OR B) C', ['lang:en'], 'top').query, '(A OR B) C lang:en');
   assert.equal(composeSearch('"A OR B"', ['lang:en'], 'top').query, '"A OR B" lang:en');
   assert.equal(new URL(composeSearch('A', [], 'top').url).searchParams.has('f'), false);
+  const google = { ...DEFAULT_DRAFT, intent: 'A' };
+  assert.equal(composeGoogleSearch(google, { rangeStart: '0', rangeEnd: '1.5' }).query, 'A 0..1.5');
+  assert.throws(() => composeGoogleSearch(google, { rangeStart: '-5', rangeEnd: '10' }), /0 以上/u);
 });
 
 test('以六個指定主題檢查模型合約、策略、語言與獨立搜尋網址', async (t) => {
@@ -136,13 +139,61 @@ test('Manifest V3 權限與執行入口', async () => {
   assert.deepEqual(manifest.host_permissions, ['https://openrouter.ai/*']);
   assert.ok(await read(manifest.background.service_worker));
   assert.equal(manifest.action.default_popup, undefined);
-  assert.deepEqual(manifest.content_scripts.map((script) => script.matches), [['https://x.com/*']]);
-  assert.equal(manifest.commands, undefined);
+  const shortcutSites = [
+    'https://x.com/*', 'https://google.com/*', 'https://www.google.com/*',
+    'https://google.com.tw/*', 'https://www.google.com.tw/*',
+  ];
+  assert.deepEqual(manifest.content_scripts.map((script) => script.matches), [shortcutSites]);
+  assert.equal(manifest.commands?._execute_action?.suggested_key?.default, 'Alt+X');
+  assert.deepEqual(manifest.web_accessible_resources, [{ resources: ['popup.html'], matches: shortcutSites }]);
   const popup = await read('popup.html');
   for (const [, file] of popup.matchAll(/(?:src|href)="([^"]+)"/gu)) assert.ok(await read(file));
 });
 
-test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) => {
+test('工具列動作可從 Chrome 新分頁開啟獨立面板，再從面板關閉', async (t) => {
+  let action;
+  const created = [];
+  const removed = [];
+  const panelUrl = 'chrome-extension://test/popup.html?tab=12';
+  const context = { tabId: 34, documentUrl: panelUrl };
+  const previousChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  Object.defineProperty(globalThis, 'chrome', {
+    configurable: true,
+    value: {
+      action: { onClicked: { addListener(callback) { action = callback; } } },
+      runtime: {
+        getURL: (path) => 'chrome-extension://test/' + path,
+        async getContexts({ tabIds, documentUrls }) {
+          return tabIds?.includes(context.tabId) || (created.length && documentUrls?.includes(panelUrl)) ? [context] : [];
+        },
+      },
+      tabs: {
+        async sendMessage() { throw new Error('Receiving end does not exist'); },
+        async remove(id) { removed.push(id); },
+      },
+      windows: {
+        async get() { return { left: 0, top: 0, width: 1400, height: 900 }; },
+        async create(bounds) { created.push(bounds); },
+      },
+    },
+  });
+  t.after(() => {
+    if (previousChrome) Object.defineProperty(globalThis, 'chrome', previousChrome);
+    else delete globalThis.chrome;
+  });
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  await import('./background.js?new-tab');
+  action({ id: 12, windowId: 3, url: 'chrome://newtab/' });
+  await turn();
+  assert.equal(created[0].url, panelUrl);
+  assert.equal(created[0].type, 'popup');
+  action({ id: 34, windowId: 4 });
+  await turn();
+  assert.equal(created.length, 1);
+  assert.deepEqual(removed, [34]);
+});
+
+test('Popup 可直接點選條件並在原分頁送出搜尋', async (t) => {
   function element() {
     return {
       dataset: {}, value: '', listeners: {}, hidden: false, disabled: false,
@@ -155,8 +206,12 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   const html = await readFile(new URL('popup.html', import.meta.url), 'utf8');
   const startPopup = () => {
     const elements = Object.fromEntries([...html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/gu)]
-      .map(([tag, id]) => [id, { ...element(), hidden: /\shidden(?=\s|>)/u.test(tag) }]));
-    const searchFields = Object.fromEntries(Object.keys(DEFAULT_DRAFT)
+      .map(([tag, id]) => [id, {
+        ...element(),
+        hidden: /\shidden(?=\s|>)/u.test(tag),
+        inert: /\sinert(?=\s|>)/u.test(tag),
+      }]));
+    const searchFields = Object.fromEntries([...Object.keys(DEFAULT_DRAFT), 'alternative', 'rangeStart', 'rangeEnd']
       .filter((name) => html.includes('name="' + name + '"'))
       .map((name) => [name, { ...element(), name }]));
     elements['search-form'].elements = { namedItem: (name) => searchFields[name] };
@@ -173,6 +228,8 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   // Provide extension globals while testing module behavior without a browser.
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const previousChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  const previousCSS = Object.getOwnPropertyDescriptor(globalThis, 'CSS');
+  Object.defineProperty(globalThis, 'CSS', { value: { supports: () => false }, configurable: true });
   let closed = 0;
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
@@ -180,14 +237,8 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
     configurable: true,
   });
   Object.defineProperty(globalThis, 'document', { value: {}, configurable: true, writable: true });
-  const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-  const copied = [];
-  Object.defineProperty(navigator, 'clipboard', {
-    configurable: true,
-    value: { async writeText(value) { copied.push(value); } },
-  });
   const legacyResult = { data: payload(fixtures[0][3]) };
-  const store = { openRouterSettings: settings, lastSearchResult: legacyResult, searchDraft: { mode: 'precise' } };
+  const store = { openRouterSettings: settings, lastSearchResult: legacyResult, searchDraft: { mode: 'precise', engine: 'x' } };
   const updated = [];
   let created = 0;
   let navigationError = false;
@@ -217,13 +268,19 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
     else delete globalThis.document;
     if (previousChrome) Object.defineProperty(globalThis, 'chrome', previousChrome);
     else delete globalThis.chrome;
+    if (previousCSS) Object.defineProperty(globalThis, 'CSS', previousCSS);
+    else delete globalThis.CSS;
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else delete globalThis.window;
-    if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard);
-    else delete navigator.clipboard;
   });
   const turn = () => new Promise((resolve) => setImmediate(resolve));
   const send = (control, type, extra = {}) => control.listeners[type]({ target: control, preventDefault() {}, ...extra });
+  const selectCondition = (controls, key, checked = true) => {
+    const target = controls['include-' + key];
+    target.value = key;
+    target.checked = checked;
+    send(controls['value-options'], 'change', { target });
+  };
   const fetch = t.mock.method(globalThis, 'fetch', async () => completion(legacyResult.data));
 
   const { elements, searchFields } = startPopup();
@@ -233,7 +290,26 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   };
   await import('./popup.js?ui-first');
   await turn();
+  assert.equal(elements['main-query'], undefined);
+  assert.equal(elements.copy, undefined);
+  assert.ok(elements['condition-alternative']);
+  assert.equal(searchFields.engine.value, 'google');
+  input('engine', 'x');
   assert.equal(searchFields.language.value, 'en');
+  await t.test('進階搜尋直接顯示在主搜尋下方，且沒有搜尋按鈕', () => {
+    assert.equal(elements['search-button'], undefined);
+    assert.equal(elements['advanced-toggle'], undefined);
+    assert.ok(html.indexOf('id="search-intent"') < html.indexOf('id="advanced"'));
+    assert.equal(elements.advanced.hidden, false);
+    assert.equal(elements['condition-exclude'].hidden, false);
+    assert.equal(elements['input-exclude'].hidden, true);
+    selectCondition(elements, 'exclude');
+    assert.equal(elements['input-exclude'].hidden, false);
+    input('exclude', '課程');
+    assert.equal(searchFields.exclude.value, '課程');
+    assert.equal(store.searchDraft.exclude, '課程');
+    input('exclude', '');
+  });
   input('likes', '50');
   input('language', 'zh');
   const preset = elements['search-preset'];
@@ -241,9 +317,11 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   send(preset, 'change');
   assert.equal(searchFields.intent.value, '"UI design" OR "介面設計"');
   assert.equal(store.searchDraft.intent, searchFields.intent.value);
-  send(elements['preview-query'], 'click');
-  assert.equal(elements['main-query'].value, '("UI design" OR "介面設計") min_faves:50 lang:zh-tw -lang:zh-cn');
-  send(elements['preview-query'], 'click');
+  assert.equal(elements['clear-intent'].hidden, false);
+  send(elements['clear-intent'], 'click');
+  assert.equal(searchFields.intent.value, '');
+  assert.equal(store.searchDraft.intent, '');
+  assert.equal(elements['clear-intent'].hidden, true);
   input('likes', '');
   input('language', 'en');
   input('intent', 'Google 軟體工程師面試');
@@ -252,30 +330,31 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   navigationError = true;
   await send(elements['search-form'], 'submit');
   assert.match(elements['search-status'].textContent, /無法/u);
-  assert.equal(elements.results.hidden, true);
-  assert.equal(elements['search-button'].disabled, false);
   assert.equal(closed, 0);
   navigationError = false;
 
-  send(elements['preview-query'], 'click');
   assert.equal(fetch.mock.callCount(), 0);
-  assert.equal(elements.results.hidden, false);
-  assert.equal(elements['main-query'].value, 'Google 軟體工程師面試 lang:en -lang:zh-cn');
+  assert.equal(elements['x-filters'].hidden, false);
+  assert.equal(elements['condition-since'].hidden, false);
+  assert.equal(elements['condition-range'].hidden, true);
   assert.equal(updated.length, 0);
   assert.equal(created, 0);
   assert.equal(elements['settings-button'], undefined);
   assert.equal(searchFields.mode, undefined);
 
   input('likes', 'custom');
-  assert.equal(elements['search-button'].disabled, true);
-  assert.equal(elements['preview-query'].disabled, true);
+  await send(elements['search-form'], 'submit');
+  assert.equal(updated.length, 0);
   assert.match(elements['filter-status'].textContent, /自訂/u);
+  assert.equal(elements['custom-likes'].hidden, false);
+  assert.equal(elements['google-quick-conditions']?.hidden, true);
   input('likes', '100');
   input('language', '');
   input('sort', 'latest');
-  assert.equal(elements['main-query'].value, 'Google 軟體工程師面試 min_faves:100 -lang:zh-cn');
-  await send(elements.copy, 'click');
-  assert.deepEqual(copied, ['Google 軟體工程師面試 min_faves:100 -lang:zh-cn']);
+  assert.equal(elements['custom-likes'].hidden, true);
+  selectCondition(elements, 'alternative');
+  input('alternative', 'SWE');
+  selectCondition(elements, 'alternative', false);
 
   await send(elements['search-form'], 'submit');
   assert.equal(updated.length, 1);
@@ -283,13 +362,15 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   assert.equal(updated[0].searchParams.get('f'), 'live');
 
   onX = true;
+  store.searchDraft.engine = 'google';
   const reopened = startPopup();
   await import('./popup.js?ui-reopened');
   await turn();
+  assert.equal(reopened.searchFields.engine.value, 'x');
   assert.equal(reopened.searchFields.intent.value, 'Google 軟體工程師面試');
   assert.equal(reopened.searchFields.language.value, '');
   assert.equal(reopened.searchFields.sort.value, 'latest');
-  assert.equal(reopened.elements.results.hidden, true);
+  assert.equal(reopened.elements.advanced.hidden, false);
   send(globalThis.document, 'keydown', { target: reopened.searchFields.intent, key: 'Enter', isComposing: true });
   assert.equal(updated.length, 1);
   send(globalThis.document, 'keydown', { target: reopened.searchFields.intent, key: 'Enter', shiftKey: true });
@@ -306,4 +387,108 @@ test('Popup 可直接送出搜尋並在本機預覽及複製語法', async (t) =
   assert.deepEqual(store.lastSearchResult, legacyResult);
   assert.equal(store.searchDraft.mode, 'precise');
   assert.equal(fetch.mock.callCount(), 0);
+
+  await t.test('Google 無須先填值即可點選所有條件並送出所選內容', async (googleTest) => {
+    googleTest.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 2, 12) });
+    onX = false;
+    Object.assign(store.searchDraft, {
+      googleExact: 'old phrase', googleSite: 'reddit.com', googleFiletype: 'pdf',
+      since: '2026-12-01', until: '2026-01-01',
+    });
+    // A draft saved before ticks were stored: ticks come from the filled-in values.
+    delete store.searchSelections;
+    const googlePopup = startPopup();
+    await import('./popup.js?ui-google');
+    await turn();
+    assert.equal(googlePopup.searchFields.engine?.value, 'google');
+    const updateField = (name, value) => {
+      const field = googlePopup.searchFields[name];
+      field.value = value;
+      return send(googlePopup.elements['search-form'], 'input', { target: field });
+    };
+    updateField('likes', 'custom');
+    assert.equal(googlePopup.elements['x-filters'].hidden, true);
+    assert.equal(googlePopup.elements['filter-status'].hidden, true);
+    updateField('intent', 'snowboarding');
+    for (const name of ['googleExact', 'googleSite', 'googleFiletype']) {
+      assert.equal(googlePopup.searchFields[name], undefined);
+    }
+    const controls = googlePopup.elements;
+    assert.equal(controls['google-quick-conditions'].hidden, false);
+    assert.equal(controls['google-custom-dates'], undefined);
+    assert.equal(controls['condition-since'].hidden, true);
+    assert.equal(controls['condition-alternative'].hidden, false);
+    assert.equal(controls['condition-range'].hidden, false);
+    assert.equal(controls['condition-exclude'].hidden, false);
+    send(controls['google-last-7'], 'click');
+    assert.equal(controls['google-last-7']['aria-pressed'], 'true');
+    send(controls['google-last-30'], 'click');
+    assert.equal(controls['google-last-7']['aria-pressed'], 'false');
+    send(controls['google-last-30'], 'click');
+    assert.equal(controls['google-last-30']['aria-pressed'], 'false');
+    send(controls['google-before-365'], 'click');
+    assert.equal(controls['google-before-365']['aria-pressed'], 'true');
+    selectCondition(controls, 'alternative');
+    updateField('alternative', 'skiing, winter sport');
+    selectCondition(controls, 'range');
+    updateField('rangeStart', '300');
+    await send(controls['search-form'], 'submit');
+    assert.equal(updated.length, 2);
+    updateField('rangeEnd', '500');
+    selectCondition(controls, 'exclude');
+    updateField('exclude', 'course, boot camp');
+    const adjustedQuery = '(snowboarding OR skiing OR (winter sport)) before:2025-12-02 300..500 -course -"boot camp"';
+    await send(googlePopup.elements['search-form'], 'submit');
+    assert.equal(updated[2].origin, 'https://www.google.com');
+    assert.equal(updated[2].pathname, '/search');
+    assert.equal(updated[2].searchParams.get('q'), adjustedQuery);
+    assert.equal(updated[2].searchParams.has('f'), false);
+
+    const googleReopened = startPopup();
+    await import('./popup.js?ui-google-reopened');
+    await turn();
+    assert.equal(googleReopened.searchFields.engine.value, 'google');
+    assert.equal(googleReopened.searchFields.exclude.value, 'course, boot camp');
+    const engine = googleReopened.searchFields.engine;
+    engine.value = 'x';
+    send(googleReopened.elements['search-form'], 'input', { target: engine });
+    assert.equal(googleReopened.elements['google-quick-conditions'].hidden, true);
+    assert.equal(googleReopened.elements['x-filters'].hidden, false);
+    assert.equal(googleReopened.elements['input-since'].hidden, false);
+    assert.equal(googleReopened.searchFields.since.value, '2026-12-01');
+    assert.equal(googleReopened.elements['filter-status'].hidden, false);
+    assert.equal(googleReopened.searchFields.exclude.value, 'course, boot camp');
+
+    const reset = googleReopened.elements;
+    send(reset['reset-none'], 'click');
+    assert.equal(googleReopened.searchFields.exclude.value, '');
+    assert.equal(googleReopened.searchFields.since.value, '');
+    assert.equal(googleReopened.searchFields.language.value, '');
+    assert.equal(googleReopened.searchFields.sort.value, 'top');
+    assert.equal(store.searchDraft.language, '');
+    assert.equal(store.searchDraft.intent, 'snowboarding');
+    assert.equal(reset['include-simplified'].checked, false);
+    assert.equal(reset['input-since'].hidden, true);
+    assert.equal(reset['filter-status'].hidden, true);
+    send(reset['reset-default'], 'click');
+    assert.equal(googleReopened.searchFields.language.value, 'en');
+    assert.equal(store.searchDraft.language, 'en');
+    assert.equal(reset['include-simplified'].checked, true);
+
+    // Unticked conditions stay unticked on reopen, even when their value is still saved.
+    selectCondition(reset, 'simplified', false);
+    selectCondition(reset, 'since');
+    const since = googleReopened.searchFields.since;
+    since.value = '2026-11-01';
+    send(reset['search-form'], 'input', { target: since });
+    selectCondition(reset, 'since', false);
+    onX = true;
+    const kept = startPopup();
+    await import('./popup.js?ui-kept-selections');
+    await turn();
+    assert.equal(kept.searchFields.since.value, '2026-11-01');
+    assert.equal(kept.elements['include-since'].checked, false);
+    assert.equal(kept.elements['input-since'].hidden, true);
+    assert.equal(kept.elements['include-simplified'].checked, false);
+  });
 });

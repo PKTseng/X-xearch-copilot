@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "X Search Copilot",
-  "description": "把關鍵字和篩選條件組成 X 搜尋語法。",
+  "description": "把關鍵字和篩選條件組成 X 或 Google 搜尋語法。",
   "version": "1.0.0",
   "incognito": "split",
   "minimum_chrome_version": "116",
@@ -12,11 +12,34 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://x.com/*"],
+      "matches": [
+        "https://x.com/*",
+        "https://google.com/*",
+        "https://www.google.com/*",
+        "https://google.com.tw/*",
+        "https://www.google.com.tw/*"
+      ],
       "js": ["x-shortcut.js"],
       "run_at": "document_start"
     }
   ],
+  "web_accessible_resources": [
+    {
+      "resources": ["popup.html"],
+      "matches": [
+        "https://x.com/*",
+        "https://google.com/*",
+        "https://www.google.com/*",
+        "https://google.com.tw/*",
+        "https://www.google.com.tw/*"
+      ]
+    }
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+X" }
+    }
+  },
   "action": {
     "default_title": "X Search Copilot"
   }
